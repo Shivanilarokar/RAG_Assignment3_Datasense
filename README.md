@@ -1,128 +1,92 @@
-# Assignment 3 - Agentic RAG
+# Agentic RAG (LangGraph + Pinecone + Redis)
 
-**Course:** RAG Architect 2026 &nbsp;|&nbsp; **Due:** March 22, 2026, 11:59 PM &nbsp;|&nbsp; **Points:** 200 base + 60 bonus
+Production-style agentic RAG pipeline with:
+- Cache-first query handling (Redis semantic cache)
+- Structured query routing (`llm_direct`, `vectorstore`, `tier2_multihop`, `web_search`)
+- Retrieval with corrective rewrite loop (max retries from config)
+- Grounded generation with citations
+- Hallucination and quality checks by route
+- Pinecone vector store and LangSearch web fallback
+- Fixed ingestion policy: `unstructured` parser + `hierarchical` chunking
 
-## Overview
+## Execution Flow
 
-Standard RAG pipelines retrieve documents and blindly pass them to an LLM - they don't check if the docs are relevant, don't know when to skip retrieval entirely, and don't fix bad answers. Your task is to build a smarter, agentic version that combines three techniques: **Adaptive RAG** (route each query to the right source), **Corrective RAG** (grade and fix bad retrievals), and **Self-RAG** (reflect on and retry poor answers). Use any framework - LangGraph, LlamaIndex, custom Python, anything.
+Graph starts with cache lookup, then routes only on cache miss:
 
-Reference to study (not copy): [LangGraph Agentic RAG Tutorial](https://langchain-ai.github.io/langgraph/tutorials/rag/langgraph_agentic_rag/)
+1. `cache_lookup`
+2. Cache hit: return answer immediately (`route=cache_hit`, no router/LLM call)
+3. Cache miss: `router`
+4. Route branches:
+   - `llm_direct`: `llm_direct -> cache_store -> END`
+   - `vectorstore`: `retrieve -> generate -> hallucination_check -> quality_check -> cache_store -> END`
+   - `tier2_multihop`: `multi_hop_retrieve -> generate -> hallucination_check -> quality_check -> cache_store -> END`
+   - `web_search`: `web_search -> generate -> hallucination_check -> cache_store -> END`
+5. Multi-question queries:
+   - `router -> multi_step_plan -> multi_step_execute -> ...`
 
-## What to Build
+## Project Layout
 
-| Layer | What it does |
-|---|---|
-| **Adaptive RAG** | Routes each query to the right tier - LLM direct, vector store, or web search |
-| **Corrective RAG** | Grades retrieved docs; rewrites the query and falls back if they're irrelevant |
-| **Self-RAG** | Checks the generated answer for hallucinations and usefulness; retries if needed |
+- `main.py`: CLI (`ingest`, `ask`, `demo`)
+- `config.yaml`: runtime settings
+- `src/config.py`: dataclass-based config/env loader
+- `src/graph.py`: LangGraph orchestration and flow control
+- `src/ingestion/document_loader.py`: fixed unstructured PDF loading
+- `src/ingestion/chunker.py`: fixed hierarchical parent-child chunking
+- `src/ingestion/indexer.py`: Pinecone index creation/upsert/search
+- `src/caching/semantic_cache.py`: Redis semantic cache implementation
+- `src/nodes/*`: router/planner/retriever/grader/rewriter/generator/validators/fallback
+- `docs/HLD.md`: high-level architecture document
+- `docs/LLD.md`: low-level design document
 
+## Fixed Ingestion Strategy
 
-## Architecture
+- Parser: `unstructured_hi_res` only
+- Chunking: hierarchical parent-child only
+- Parent context is attached to child metadata and used during retrieval generation
+- Any other parser/chunk strategy value is rejected during config/loader validation
 
-![Agentic RAG Architecture](./diagrams/architecture_aws.png)
+## Environment
 
-**Colour legend:** 🔴 Cache &nbsp; 🔵 Adaptive RAG &nbsp; 🟢 Corrective RAG &nbsp; 🟡 Self-RAG &nbsp; 🟣 Direct LLM
-
-**LangGraph baseline (extend this):**
-
-![LangGraph Baseline](./diagrams/langgraph-hybrid-rag-tutorial.avif)
-
-
-## Implementation Checklist
-
-The checklist below covers every component you need to build, each mapping directly to a graded section. Together they form a complete agentic pipeline where the system routes queries intelligently, self-corrects when retrieval fails, and verifies its own answers before returning them. Getting all of these right is what separates a production-grade RAG system from a basic one.
-
-### Required
-
-- [ ] **Ingest documents** - load ≥ 3 docs, chunk, embed, store in a vector DB
-- [ ] **Query Router** - classify query as `llm_direct` / `vectorstore` / `web_search` using structured LLM output
-- [ ] **Retrieve** - fetch top-k chunks from vector store
-- [ ] **Grade Documents** - binary relevance score (`yes`/`no`) per chunk via LLM
-- [ ] **Query Rewriter** - if all chunks irrelevant, rewrite the query and retry
-- [ ] **Fallback** - if retry fails, use web search (Tavily) or LLM parametric knowledge
-- [ ] **Generate Answer** - synthesise context into a grounded response
-- [ ] **Hallucination Grader** - check if answer is supported by source documents
-- [ ] **Answer Quality Grader** - check if answer actually addresses the question
-- [ ] **Loop Control** - max 3 retry iterations, system must terminate gracefully
-- [ ] **Demo** - notebook or CLI showing all 3 pipeline branches with source citations
-
-### Bonus
-
-| Feature | Points |
-|---|---|
-| Advanced chunking (semantic / hierarchical / proposition) + ablation table | +10 |
-| Semantic cache - skip pipeline on similar past queries (cosine sim ≥ 0.92) | +10 |
-| 3-tier router: Tier 0 LLM only · Tier 1 basic RAG · Tier 2 multi-hop RAG | +10 |
-| Custom implementation (no LangGraph, multi-agent, streaming, etc.) | +15 |
-| Architecture diagram using a proper tool (draw.io, Excalidraw, AWS icons) | +15 |
-
-
-## Grading
-
-| Category | Points |
-|---|---|
-| Document ingestion | 15 |
-| Adaptive RAG router | 20 |
-| Corrective RAG - grader | 20 |
-| Corrective RAG - rewriter + fallback | 30 |
-| Self-RAG - hallucination + quality graders | 25 |
-| Graph assembly + loop control | 30 |
-| **Code quality** (clean, modular, error handling) | 30 |
-| **Evaluation** (3+ test cases + metrics) | 30 |
-| **Total** | **200** |
-
-
-## Submission
-
-**What to submit:** GitHub repo link (public or shared with instructor).
-
-**Required repo structure:**
-```
-your-repo/
-├── README.md              # setup + design decisions
-├── requirements.txt
-├── .env.example
-├── src/
-│   ├── ingestion/         # loader, chunker, indexer
-│   ├── nodes/             # router, retriever, grader, rewriter, generator, fallback
-│   └── graph.py           # full pipeline assembly
-├── notebooks/demo.ipynb   # end-to-end demo
-└── evaluation/results.md  # test questions + scores
+```powershell
+copy .env.example .env
 ```
 
-**Your README must cover:**
-- Framework choice and why
-- Chunking strategy and why
-- Any design trade-offs you made
+Required:
+- `OPENAI_API_KEY`
+- `PINECONE_API_KEY`
 
-**Late policy:** -10 pts per day. Extensions only for documented emergencies - email before the deadline.
+Optional:
+- `LANGSEARCH_API_KEY` (for web route)
+- `REDIS_URL` or (`REDIS_ENDPOINT`, `REDIS_USERNAME`, `REDIS_PASSWORD`, `REDIS_DB`)
+- all major `config.yaml` runtime keys can be overridden via `.env` (see `.env.example`)
 
+## Install
 
-## Resources
+```powershell
+uv venv --python 3.11
+.\.venv\Scripts\activate
+uv pip install -r requirements.txt
+```
 
-**Papers**
-- [Self-RAG](https://arxiv.org/abs/2310.11511) - Asai et al., 2023
-- [Corrective RAG](https://arxiv.org/abs/2401.15884) - Yan et al., 2024
-- [Adaptive RAG](https://arxiv.org/abs/2403.14403) - Jeong et al., 2024
+## Run
 
-**Tutorials**
-- [LangGraph Agentic RAG](https://langchain-ai.github.io/langgraph/tutorials/rag/langgraph_agentic_rag/)
-- [LangGraph CRAG](https://langchain-ai.github.io/langgraph/tutorials/rag/langgraph_crag/)
-- [LangGraph Self-RAG](https://langchain-ai.github.io/langgraph/tutorials/rag/langgraph_self_rag/)
-- [LangGraph Adaptive RAG](https://langchain-ai.github.io/langgraph/tutorials/rag/langgraph_adaptive_rag/)
-- [RAGAS - evaluation framework](https://docs.ragas.io)
+```powershell
+cd "E:\DatasenseProject\RAG_Assignment_3 Agentic_Rag"
+.\.venv\Scripts\python.exe main.py ingest
+.\.venv\Scripts\python.exe main.py ask "Explain adaptive RAG"
+.\.venv\Scripts\python.exe main.py demo
+```
 
-**Tools:** LangGraph · LangChain · FAISS / Chroma · Tavily · RAGAS · GPT-4o / Claude / Gemini
+## Verify Pinecone Vectors
 
+```powershell
+.\.venv\Scripts\python.exe -c "from src.config import Settings; from pinecone import Pinecone; s=Settings.from_yaml('config.yaml'); pc=Pinecone(api_key=s.pinecone_api_key); print(pc.Index(s.pinecone.index_name).describe_index_stats())"
+```
 
-## FAQ
+`total_vector_count` should be greater than 0 after ingestion.
 
-**Which LLM can I use?** Any that supports structured output / function calling. Document your choice.
+## Run Unit Tests
 
-**Which framework?** LangGraph, LlamaIndex, Haystack, custom - anything goes.
-
-**API costs too high?** Use GPT-4o-mini, Claude Haiku, or Llama 3.1 8B (Ollama) for graders.
-
-**No labeled data for evaluation?** Use RAGAS faithfulness + answer relevance metrics (no ground truth needed).
-
-**Can I use a pre-built RAG object?** No - you must implement the three RAG layers yourself.
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q
+```

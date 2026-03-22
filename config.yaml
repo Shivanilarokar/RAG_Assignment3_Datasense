@@ -1,0 +1,45 @@
+app:
+  name: agentic-rag-langgraph
+  log_level: INFO
+
+models:
+  chat_model: gpt-4.1-mini
+  grader_model: gpt-4.1-mini
+  embedding_model: text-embedding-3-large
+
+pinecone:
+  index_name: rag3project
+  namespace: default
+  dimension: 3072
+  metric: cosine
+  cloud: aws
+  region: us-east-1
+
+ingestion:
+  data_dir: data
+  chunk_strategy: hierarchical
+  pdf_parser_preference: unstructured
+  parent_chunk_size: 1500
+  child_chunk_size: 450
+  chunk_overlap: 100
+
+retrieval:
+  top_k: 8
+
+cache:
+  semantic:
+    enabled: true
+    threshold: 0.92
+    max_entries: 500
+    redis_url: redis://localhost:6379/0
+    key_prefix: agentic_rag:semantic
+    ttl_seconds: 86400
+
+runtime:
+  max_retries: 3
+
+web_search:
+  enabled: true
+  max_results: 5
+  api_url: https://api.langsearch.com/v1/web-search
+  timeout_seconds: 12.0
