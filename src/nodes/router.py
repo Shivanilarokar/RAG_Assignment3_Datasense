@@ -9,12 +9,12 @@ from src.models import RouteDecision
 
 try:
     from langchain_core.language_models import BaseChatModel
-except ModuleNotFoundError:  # pragma: no cover - optional at test time
-    BaseChatModel = object  # type: ignore[assignment]
+except ModuleNotFoundError: 
+    BaseChatModel = object  
 
 
 class _RouteSchema(BaseModel):
-    route: Literal["llm_direct", "vectorstore", "tier2_multihop", "web_search"] = Field(
+    route: Literal["llm_direct", "vectorstore", "multihop", "web_search"] = Field(
         description="Routing destination for this query."
     )
     reason: str = Field(description="Short reason for route selection.")
@@ -23,7 +23,7 @@ class _RouteSchema(BaseModel):
         default_factory=list,
         description=(
             "Atomic sub-questions when the query has multiple asks."
-            " Prefer non-empty for tier2_multihop."
+            " Prefer non-empty for multihop."
         ),
     )
 
@@ -41,10 +41,10 @@ class QueryRouterNode:
             "Available tools and route mapping:\n"
             "- llm_direct_tool -> route=llm_direct (math, trivial general knowledge, no retrieval needed)\n"
             "- vectorstore_tool -> route=vectorstore (single-hop retrieval from internal documents)\n"
-            "- multihop_retrieval_tool -> route=tier2_multihop (multi-part questions, compare/synthesize across sources)\n"
+            "- multihop_retrieval_tool -> route=multihop (multi-part questions, compare/synthesize across sources)\n"
             "- web_search_tool -> route=web_search (latest/current/live external information)\n\n"
             "Policy:\n"
-            "1) If query explicitly references internal docs/PDFs, prefer vectorstore or tier2_multihop.\n"
+            "1) If query explicitly references internal docs/PDFs, prefer vectorstore or multihop.\n"
             "2) If query is clearly external and time-sensitive, choose web_search.\n"
             "3) If query has multiple asks, return atomic sub_queries in execution order.\n"
             "4) If unsure, prefer vectorstore over web_search.\n\n"
@@ -67,7 +67,7 @@ class QueryRouterNode:
             llm_confidence=confidence,
             lowered_query=lowered_query,
         ):
-            route = deterministic_route  # type: ignore[assignment]
+            route = deterministic_route
             reason = (
                 "LLM route refined by deterministic fallback for explicit intent: "
                 f"{deterministic_route}. Original reason: {output.reason}"
@@ -75,9 +75,9 @@ class QueryRouterNode:
             confidence = max(confidence, 0.90)
 
         if len(sub_queries) > 1 and route != "web_search":
-            route = "tier2_multihop"
+            route = "multihop"
             reason = (
-                f"{reason} | Promoted to tier2_multihop because multiple sub-queries were detected."
+                f"{reason} | Promoted to multihop because multiple sub-queries were detected."
             )
             confidence = max(confidence, 0.90)
 
@@ -124,7 +124,7 @@ def _heuristic_sub_queries(query: str) -> list[str]:
 
 def _deterministic_route_override(
     query: str,
-) -> Literal["llm_direct", "vectorstore", "tier2_multihop", "web_search"] | None:
+) -> Literal["llm_direct", "vectorstore", "multihop", "web_search"] | None:
     normalized = " ".join(query.strip().split())
     lowered = normalized.lower()
     if not lowered:
@@ -136,7 +136,7 @@ def _deterministic_route_override(
 
     # Multi-hop intent should be explicit for decomposition/synthesis asks.
     if _has_multihop_intent(lowered):
-        return "tier2_multihop"
+        return "multihop"
 
     # If user explicitly references local documents/PDFs, force vectorstore.
     if _has_explicit_internal_source_reference(lowered):
@@ -198,8 +198,8 @@ def _has_multihop_intent(lowered_query: str) -> bool:
 
 def _should_apply_deterministic_fallback(
     *,
-    deterministic_route: Literal["llm_direct", "vectorstore", "tier2_multihop", "web_search"] | None,
-    llm_route: Literal["llm_direct", "vectorstore", "tier2_multihop", "web_search"],
+    deterministic_route: Literal["llm_direct", "vectorstore", "multihop", "web_search"] | None,
+    llm_route: Literal["llm_direct", "vectorstore", "multihop", "web_search"],
     llm_confidence: float,
     lowered_query: str,
 ) -> bool:
@@ -213,6 +213,6 @@ def _should_apply_deterministic_fallback(
         return True
     if deterministic_route == "vectorstore" and _has_explicit_internal_source_reference(lowered_query):
         return True
-    if deterministic_route == "tier2_multihop" and _has_multihop_intent(lowered_query):
+    if deterministic_route == "multihop" and _has_multihop_intent(lowered_query):
         return True
     return False

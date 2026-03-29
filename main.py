@@ -30,11 +30,6 @@ def _print_pipeline_result(result, header: str | None = None) -> None:
     if result.route not in {"llm_direct", "cache_hit"}:
         print(f"Hallucination Pass: {result.hallucination_pass}")
     print(f"Quality Pass: {result.quality_pass}")
-    if getattr(result, "step_results", None):
-        print("Step Breakdown:")
-        for idx, step in enumerate(result.step_results, start=1):
-            print(f"  {idx}. route={step.route} | sub_query={step.sub_query}")
-            print(f"     reason={step.reason}")
     print("-" * 90)
     print(result.answer)
     print("-" * 90)
@@ -69,6 +64,9 @@ def run_ingestion(settings: Settings) -> None:
         parent_chunk_size=settings.ingestion.parent_chunk_size,
         child_chunk_size=settings.ingestion.child_chunk_size,
         chunk_overlap=settings.ingestion.chunk_overlap,
+        semantic_similarity_threshold=settings.ingestion.semantic_similarity_threshold,
+        semantic_embedding_model=settings.models.embedding_model,
+        openai_api_key=settings.openai_api_key,
     )
     chunks_to_index = chunk_output.chunk_documents
     logger.info(

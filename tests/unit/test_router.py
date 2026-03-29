@@ -19,21 +19,21 @@ def test_router_forces_multihop_for_two_pdf_compare_query() -> None:
     route = _deterministic_route_override(
         "From Tribal_communitiesLaws_In_India.pdf and Project_Management_Guide.pdf, compare governance principles."
     )
-    assert route == "tier2_multihop"
+    assert route == "multihop"
 
 
 def test_router_forces_multihop_for_then_sequence_query() -> None:
     route = _deterministic_route_override(
         "According to Project_Management_Guide.pdf, explain project charter, and then explain risk register, and then compare both."
     )
-    assert route == "tier2_multihop"
+    assert route == "multihop"
 
 
 def test_router_forces_multihop_for_synthesis_recommendation_query() -> None:
     route = _deterministic_route_override(
         "Explain adaptive RAG, corrective RAG, and self-RAG, then recommend execution order for production."
     )
-    assert route == "tier2_multihop"
+    assert route == "multihop"
 
 
 def test_router_allows_llm_direct_for_simple_math() -> None:

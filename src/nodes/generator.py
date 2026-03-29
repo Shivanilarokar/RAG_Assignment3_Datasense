@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from langchain_core.language_models import BaseChatModel
 
-from src.models import DocumentChunk, StepResult
+from src.models import DocumentChunk
 
 
 class GeneratorNode:
@@ -27,30 +27,6 @@ class GeneratorNode:
             f"Question: {query}"
         )
         return response.content.strip() if hasattr(response, "content") else str(response).strip()
-
-    def synthesize_multi_step(
-        self,
-        query: str,
-        synthesis_goal: str,
-        step_results: list[StepResult],
-        chunks: list[DocumentChunk],
-    ) -> tuple[str, list[str]]:
-        context, citations = _build_context(chunks)
-        step_summary = "\n".join(
-            f"- Step {idx + 1} [{item.route}] Q: {item.sub_query}\n  A: {item.answer}"
-            for idx, item in enumerate(step_results)
-        )
-        response = self._llm.invoke(
-            "You are a synthesis engine for multi-step agentic RAG.\n"
-            "Combine step-level answers into one coherent final response.\n"
-            "Preserve facts from evidence context and include citation markers by explicitly identifying sources\n"
-            f"User query: {query}\n"
-            f"Synthesis goal: {synthesis_goal}\n\n"
-            f"Step results:\n{step_summary}\n\n"
-            f"Evidence context:\n{context}"
-        )
-        answer = response.content.strip() if hasattr(response, "content") else str(response).strip()
-        return answer, citations
 
 
 def _build_context(chunks: list[DocumentChunk]) -> tuple[str, list[str]]:

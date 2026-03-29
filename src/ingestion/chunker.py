@@ -7,7 +7,7 @@ from typing import Final
 from langchain_core.documents import Document
 from langchain_text_splitters.character import RecursiveCharacterTextSplitter
 
-FIXED_CHUNK_STRATEGY: Final[str] = "hierarchical"
+SUPPORTED_CHUNK_STRATEGIES: Final[set[str]] = {"hierarchical"}
 
 
 @dataclass(frozen=True)
@@ -29,23 +29,20 @@ def chunk_documents_by_strategy(
     chunk_overlap: int,
 ) -> ChunkingOutput:
     normalized = (strategy or "").strip().lower()
-    if normalized != "hierarchical":
-        raise ValueError(
-            "This project is fixed to hierarchical chunking only. "
-            "Set ingestion.chunk_strategy=hierarchical in config.yaml."
+    if normalized == "hierarchical":
+        parents, children = hierarchical_chunk_documents(
+            documents=documents,
+            parent_chunk_size=parent_chunk_size,
+            child_chunk_size=child_chunk_size,
+            chunk_overlap=chunk_overlap,
         )
-
-    parents, children = hierarchical_chunk_documents(
-        documents=documents,
-        parent_chunk_size=parent_chunk_size,
-        child_chunk_size=child_chunk_size,
-        chunk_overlap=chunk_overlap,
-    )
-    return ChunkingOutput(
-        strategy=FIXED_CHUNK_STRATEGY,
-        parent_documents=parents,
-        chunk_documents=children,
-    )
+        return ChunkingOutput(
+            strategy="hierarchical",
+            parent_documents=parents,
+            chunk_documents=children,
+        )
+    allowed = " | ".join(sorted(SUPPORTED_CHUNK_STRATEGIES))
+    raise ValueError(f"Unsupported chunk strategy '{strategy}'. Allowed values: {allowed}.")
 
 
 def hierarchical_chunk_documents(

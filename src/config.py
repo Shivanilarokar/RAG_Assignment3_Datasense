@@ -8,7 +8,8 @@ from typing import Callable, TypeVar
 import yaml
 from dotenv import load_dotenv
 
-FIXED_CHUNK_STRATEGY = "hierarchical"
+DEFAULT_CHUNK_STRATEGY = "hierarchical"
+ALLOWED_CHUNK_STRATEGIES = {"hierarchical"}
 DEFAULT_PDF_PARSER_PREFERENCE = "unstructured"
 ALLOWED_PDF_PARSERS = {
     "unstructured",
@@ -20,6 +21,7 @@ ALLOWED_PDF_PARSERS = {
     "pypdf_fallback",
     "ocr",
     "pymupdf_rapidocr",
+    "rapidocr",
 }
 
 
@@ -117,7 +119,7 @@ class Settings:
         if not pinecone_api_key:
             raise ValueError("PINECONE_API_KEY is required in environment.")
 
-        ingestion_chunk_strategy = _resolve_fixed_chunk_strategy(
+        ingestion_chunk_strategy = _resolve_chunk_strategy(
             _env_or_default(raw["ingestion"]["chunk_strategy"], "INGESTION_CHUNK_STRATEGY", str)
         )
         ingestion_pdf_parser = _resolve_pdf_parser_preference(
@@ -209,13 +211,15 @@ def resolve_redis_url(default_url: str) -> str:
     return str(default_url).strip()
 
 
-def _resolve_fixed_chunk_strategy(raw_value: str) -> str:
+def _resolve_chunk_strategy(raw_value: str) -> str:
     normalized = (raw_value or "").strip().lower()
-    if normalized in {"", "hierarchical"}:
-        return FIXED_CHUNK_STRATEGY
+    if not normalized:
+        return DEFAULT_CHUNK_STRATEGY
+    if normalized in ALLOWED_CHUNK_STRATEGIES:
+        return normalized
     raise ValueError(
-        "This project is fixed to hierarchical chunking only. "
-        "Set ingestion.chunk_strategy=hierarchical."
+        "Unsupported chunk strategy. "
+        "Allowed value: hierarchical."
     )
 
 
@@ -223,6 +227,8 @@ def _resolve_pdf_parser_preference(raw_value: str) -> str:
     normalized = (raw_value or "").strip().lower()
     if not normalized:
         return DEFAULT_PDF_PARSER_PREFERENCE
+    if normalized == "rapidocr":
+        return "ocr"
     if normalized in ALLOWED_PDF_PARSERS:
         return normalized
     raise ValueError(

@@ -101,7 +101,7 @@ Each tier has **30 evaluation questions**.
 
 ---
 
-### Tier 2 (`tier2_multihop`) - 30 questions (decomposition + synthesis)
+### Tier 2 (`multihop`) - 30 questions (decomposition + synthesis)
 
 1. From `Project_Management_Guide.pdf`, explain project lifecycle, then explain risk analysis techniques, then connect both.
 2. From `Project_Management_Guide.pdf`, explain break-even analysis and sensitivity analysis, then compare when each is useful.
@@ -171,25 +171,21 @@ Each tier has **30 evaluation questions**.
 
 ## 3. Production-Aligned Ablation Design
 
-Current code is intentionally fixed to:
-- Parser: `unstructured_hi_res`
-- Chunking: `hierarchical` (parent-child)
-
-So ablation should vary only safe numeric parameters while keeping strategy constant.
+Current code uses hierarchical chunking only. The ablation runner compares hierarchical settings while keeping parser choice and retry budget controlled.
 
 ## 3.1 Controlled Variants
 
 | Run ID | Parser | Chunking | Parent Size | Child Size | Overlap | Context Precision | Context Recall | Faithfulness | Answer Relevancy | Latency (s) | Notes |
 |---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
-| P1 | unstructured_hi_res | hierarchical | 1500 | 450 | 100 | TBD | TBD | TBD | TBD | TBD | current default config |
-| P2 | unstructured_hi_res | hierarchical | 1200 | 350 | 80 | TBD | TBD | TBD | TBD | TBD | more granular chunks |
-| P3 | unstructured_hi_res | hierarchical | 1800 | 550 | 120 | TBD | TBD | TBD | TBD | TBD | larger parent context |
+| H1 | unstructured | hierarchical | 1500 | 450 | 100 | TBD | TBD | TBD | TBD | TBD | baseline hierarchical |
+| H2 | unstructured | hierarchical | 1200 | 350 | 80 | TBD | TBD | TBD | TBD | TBD | more granular hierarchical chunks |
+| H3 | unstructured | hierarchical | 1800 | 500 | 120 | TBD | TBD | TBD | TBD | TBD | larger hierarchical windows |
 
 ## 3.2 Expected Trend
 
-1. `P1` should be the strongest baseline for balanced precision/recall.
-2. `P2` may improve recall but can increase noise.
-3. `P3` may improve synthesis context but can reduce precision.
+1. `H1` is the main baseline for traceable parent-child citations.
+2. `H2` may improve recall but can increase retrieval noise.
+3. `H3` may improve context continuity but can reduce precision.
 
 ## 4. RAGAS Evaluation Framework
 
@@ -225,7 +221,7 @@ Total: **120 questions**
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | llm_direct | 30 | TBD | TBD | N/A | N/A | TBD | TBD | TBD | N/A |
 | vectorstore | 30 | TBD | TBD | TBD | TBD | TBD | TBD | TBD | TBD |
-| tier2_multihop | 30 | TBD | TBD | TBD | TBD | TBD | TBD | TBD | TBD |
+| multihop | 30 | TBD | TBD | TBD | TBD | TBD | TBD | TBD | TBD |
 | web_search | 30 | TBD | TBD | TBD | TBD | TBD | TBD | TBD | URL validity TBD |
 | Overall | 120 | TBD | TBD | TBD | TBD | TBD | TBD | TBD | TBD |
 
@@ -240,8 +236,8 @@ Total: **120 questions**
 
 ## 5. RAG Pipeline Evaluation Notes
 
-1. Keep parser/chunking fixed to match production code and avoid config drift.
-2. Use hierarchical chunks for citation traceability (`parent_id`, `parent_text`).
+1. Keep parser fixed across runs and vary only chunking strategy + chunk parameters.
+2. Use hierarchical runs for citation traceability (`parent_id`, `parent_text`) comparisons.
 3. Keep max retries bounded (`runtime.max_retries=3`) to avoid latency spikes.
 4. Evaluate route correctness separately from answer correctness.
 5. Keep internal-doc questions strictly internal to avoid web leakage.
@@ -250,8 +246,28 @@ Total: **120 questions**
 
 This file provides:
 - tiered question bank (30 per tier)
-- production-aligned ablation table (fixed strategy, varied chunk sizes)
+- production-aligned ablation table (hierarchical vs semantic chunking)
 - RAGAS metrics framework and reporting templates
 
 Recommended next file (optional): `evaluation/ragas_run_results.md` for actual scored outputs per ablation run.
+
+## 7. Execution Commands
+
+1. Install evaluation dependencies:
+
+```powershell
+uv pip install -r requirements-evaluation.txt
+```
+
+2. Run hierarchical chunking on all tiered questions (namespace prefix is required to avoid collisions):
+
+```powershell
+uv run python evaluation/run_ragas_ablation.py --strategies hierarchical --namespace-prefix abl-run1
+```
+
+3. Optional quick dry-run (5 questions per tier):
+
+```powershell
+uv run python evaluation/run_ragas_ablation.py --strategies hierarchical --namespace-prefix abl-run1 --limit-per-tier 5
+```
 

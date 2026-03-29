@@ -33,10 +33,10 @@ def test_hierarchical_chunking_links_parent_and_children() -> None:
 
 def test_chunker_rejects_non_hierarchical_strategy() -> None:
     docs = [Document(page_content="some content", metadata={"source": "sample.pdf"})]
-    with pytest.raises(ValueError, match="hierarchical chunking only"):
+    with pytest.raises(ValueError, match="Unsupported chunk strategy"):
         chunk_documents_by_strategy(
             documents=docs,
-            strategy="semantic",
+            strategy="unsupported",
             parent_chunk_size=500,
             child_chunk_size=200,
             chunk_overlap=50,

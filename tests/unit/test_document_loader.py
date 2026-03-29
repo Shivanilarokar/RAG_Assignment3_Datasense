@@ -55,7 +55,7 @@ def test_loader_prefers_requested_parser(monkeypatch: pytest.MonkeyPatch) -> Non
         shutil.rmtree(tmp_path, ignore_errors=True)
 
 
-def test_loader_falls_back_when_primary_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_loader_raises_when_selected_parser_fails(monkeypatch: pytest.MonkeyPatch) -> None:
     tmp_path = _make_local_tmp_dir()
     try:
         pdf = tmp_path / "sample.pdf"
@@ -65,15 +65,8 @@ def test_loader_falls_back_when_primary_fails(monkeypatch: pytest.MonkeyPatch) -
             raise RuntimeError("primary failed")
 
         monkeypatch.setattr(document_loader, "_load_pdf_pymupdf", _fail)
-        monkeypatch.setattr(
-            document_loader,
-            "_load_pdf_pypdf",
-            lambda _path: [Document(page_content="fallback", metadata={})],
-        )
 
-        docs = load_documents(tmp_path, pdf_parser_preference="pymupdf")
-        assert len(docs) == 1
-        assert docs[0].page_content == "fallback"
-        assert docs[0].metadata["pdf_parser"] == "pypdf_fallback"
+        with pytest.raises(RuntimeError, match="Failed to parse all PDFs"):
+            load_documents(tmp_path, pdf_parser_preference="pymupdf")
     finally:
         shutil.rmtree(tmp_path, ignore_errors=True)

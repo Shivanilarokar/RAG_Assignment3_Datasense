@@ -14,7 +14,6 @@ pytest-cache-files-*/
 .artifacts/
 *.log
 .ipynb_checkpoints/
-data/*.pdf
 rag_assignment_3_agentic_rag.egg-info
 __pycache__
 .hf_cache

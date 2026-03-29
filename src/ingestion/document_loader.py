@@ -1,22 +1,20 @@
 from __future__ import annotations
 
 import argparse
-import io
 import logging
 import os
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Callable, Iterable
 
-import numpy as np
 from langchain_core.documents import Document
-from PIL import Image
 
 SUPPORTED_EXTENSIONS = {".pdf"}
 LOGGER = logging.getLogger(__name__)
 
 
 def load_documents(data_dir: Path, pdf_parser_preference: str = "unstructured") -> list[Document]:
-    """Load every PDF under ``data_dir`` using the preferred parser with fallbacks."""
+    """Load PDFs under ``data_dir`` with robust parsing + scanned-PDF auto handling."""
     data_dir = Path(data_dir)
     if not data_dir.exists():
         raise FileNotFoundError(f"Data directory does not exist: {data_dir}")
@@ -25,32 +23,57 @@ def load_documents(data_dir: Path, pdf_parser_preference: str = "unstructured") 
     if not pdf_files:
         raise ValueError(f"No PDF files found under {data_dir}")
 
-    parser_chain = _build_pdf_parser_chain(pdf_parser_preference)
+    normalized_preference = (pdf_parser_preference or "unstructured").strip().lower()
+    parser_chain = _build_pdf_parser_chain(normalized_preference)
     documents: list[Document] = []
     errors: list[str] = []
+    workers = max(1, int(os.getenv("INGESTION_PDF_WORKERS", "1")))
+    workers = min(workers, len(pdf_files))
 
-    for idx, file_path in enumerate(pdf_files, start=1):
-        LOGGER.info("Parsing PDF %d/%d: %s", idx, len(pdf_files), file_path.name)
-        active_chain = parser_chain
-        if _is_likely_scanned_pdf(file_path):
-            LOGGER.info(
-                "Detected scanned PDF '%s'; switching directly to OCR parser for faster reliable extraction.",
-                file_path.name,
-            )
-            active_chain = [("pymupdf_rapidocr", _load_pdf_pymupdf_ocr)]
+    def _run_single(file_path: Path) -> tuple[Path, list[Document] | None, str | None, Exception | None]:
         try:
+            active_chain = parser_chain
+            if normalized_preference in {"unstructured", "unstructured_fast"} and _is_likely_scanned_pdf(file_path):
+                LOGGER.info(
+                    "Detected scanned PDF '%s'; switching parser chain to OCR for this file.",
+                    file_path.name,
+                )
+                active_chain = [("pymupdf_rapidocr", _load_pdf_pymupdf_ocr)]
+
             loaded, parser_used = _load_with_fallbacks(
                 file_path=file_path,
                 parser_chain=active_chain,
             )
-        except Exception as exc:
-            errors.append(f"{file_path.name}: {exc}")
-            LOGGER.warning("Failed to parse PDF '%s': %s", file_path, exc)
-            continue
+            return file_path, loaded, parser_used, None
+        except Exception as exc:  # pragma: no cover - env/parser dependent
+            return file_path, None, None, exc
 
-        _attach_metadata(loaded, file_path, parser_used)
-        documents.extend(loaded)
-        LOGGER.info("Parsed '%s' with '%s' into %d chunks", file_path.name, parser_used, len(loaded))
+    if workers == 1:
+        for idx, file_path in enumerate(pdf_files, start=1):
+            LOGGER.info("Parsing PDF %d/%d: %s", idx, len(pdf_files), file_path.name)
+            parsed_file, loaded, parser_used, error = _run_single(file_path)
+            if error is not None:
+                errors.append(f"{parsed_file.name}: {error}")
+                LOGGER.warning("Failed to parse PDF '%s': %s", parsed_file, error)
+                continue
+            assert loaded is not None and parser_used is not None
+            _attach_metadata(loaded, parsed_file, parser_used)
+            documents.extend(loaded)
+            LOGGER.info("Parsed '%s' with '%s' into %d chunks", parsed_file.name, parser_used, len(loaded))
+    else:
+        LOGGER.info("Parsing %d PDFs with %d worker(s)", len(pdf_files), workers)
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="pdf-loader") as pool:
+            futures = {pool.submit(_run_single, file_path): file_path for file_path in pdf_files}
+            for future in as_completed(futures):
+                parsed_file, loaded, parser_used, error = future.result()
+                if error is not None:
+                    errors.append(f"{parsed_file.name}: {error}")
+                    LOGGER.warning("Failed to parse PDF '%s': %s", parsed_file, error)
+                    continue
+                assert loaded is not None and parser_used is not None
+                _attach_metadata(loaded, parsed_file, parser_used)
+                documents.extend(loaded)
+                LOGGER.info("Parsed '%s' with '%s' into %d chunks", parsed_file.name, parser_used, len(loaded))
 
     if documents:
         LOGGER.info("Loaded %d documents from %d PDF files under '%s'", len(documents), len(pdf_files), data_dir)
@@ -67,13 +90,6 @@ def _load_with_fallbacks(
 ) -> tuple[list[Document], str]:
     last_exception: Exception | None = None
     for parser_name, parser_fn in parser_chain:
-        if parser_name.startswith("unstructured") and _should_skip_unstructured(file_path):
-            LOGGER.info(
-                "Skipping parser '%s' for large PDF '%s'; using faster fallback parsers.",
-                parser_name,
-                file_path.name,
-            )
-            continue
         try:
             docs = parser_fn(file_path)
             docs = [doc for doc in docs if doc.page_content and doc.page_content.strip()]
@@ -84,20 +100,12 @@ def _load_with_fallbacks(
             last_exception = exc
             LOGGER.debug("Parser '%s' failed for '%s': %s", parser_name, file_path.name, exc)
             continue
-    # Final safety net: try OCR if all faster parsers failed.
-    try:
-        ocr_docs = _load_pdf_pymupdf_ocr(file_path)
-        ocr_docs = [doc for doc in ocr_docs if doc.page_content and doc.page_content.strip()]
-        if ocr_docs:
-            return ocr_docs, "pymupdf_rapidocr"
-    except Exception as exc:  # pragma: no cover - dependency specific
-        last_exception = exc
 
     raise RuntimeError(last_exception or "No parser produced text")
 
 
 def _build_pdf_parser_chain(preference: str) -> list[tuple[str, Callable[[Path], list[Document]]]]:
-    normalized = (preference or "").strip().lower()
+    normalized = (preference or "unstructured").strip().lower()
     alias_map = {
         "unstructured": "unstructured_fast",
         "unstructured_fast": "unstructured_fast",
@@ -108,6 +116,7 @@ def _build_pdf_parser_chain(preference: str) -> list[tuple[str, Callable[[Path],
         "pypdf_fallback": "pypdf_fallback",
         "ocr": "pymupdf_rapidocr",
         "pymupdf_rapidocr": "pymupdf_rapidocr",
+        "rapidocr": "pymupdf_rapidocr",
     }
     preferred_name = alias_map.get(normalized, "unstructured_fast")
     if normalized and normalized not in alias_map:
@@ -117,12 +126,11 @@ def _build_pdf_parser_chain(preference: str) -> list[tuple[str, Callable[[Path],
             preferred_name,
         )
 
-    # Keep default ingestion fast: no OCR/hi_res unless explicitly requested.
     chains: dict[str, list[tuple[str, Callable[[Path], list[Document]]]]] = {
         "unstructured_fast": [
+            ("unstructured_fast", _load_pdf_unstructured_fast),
             ("pymupdf_extract_images", _load_pdf_pymupdf),
             ("pypdf_fallback", _load_pdf_pypdf),
-            ("unstructured_fast", _load_pdf_unstructured_fast),
         ],
         "unstructured_hi_res": [
             ("unstructured_hi_res", _load_pdf_unstructured_hi_res),
@@ -133,20 +141,38 @@ def _build_pdf_parser_chain(preference: str) -> list[tuple[str, Callable[[Path],
         "pymupdf_extract_images": [
             ("pymupdf_extract_images", _load_pdf_pymupdf),
             ("pypdf_fallback", _load_pdf_pypdf),
-            ("unstructured_fast", _load_pdf_unstructured_fast),
         ],
         "pypdf_fallback": [
             ("pypdf_fallback", _load_pdf_pypdf),
             ("pymupdf_extract_images", _load_pdf_pymupdf),
-            ("unstructured_fast", _load_pdf_unstructured_fast),
         ],
         "pymupdf_rapidocr": [
             ("pymupdf_rapidocr", _load_pdf_pymupdf_ocr),
-            ("pymupdf_extract_images", _load_pdf_pymupdf),
-            ("pypdf_fallback", _load_pdf_pypdf),
         ],
     }
     return chains[preferred_name]
+
+
+def _is_likely_scanned_pdf(file_path: Path) -> bool:
+    try:
+        import fitz  # pymupdf
+    except Exception:
+        return False
+
+    sample_pages = 6
+    min_text_chars = 50
+    try:
+        doc = fitz.open(str(file_path))
+        try:
+            limit = min(sample_pages, doc.page_count)
+            text_chars = 0
+            for i in range(limit):
+                text_chars += len((doc[i].get_text("text") or "").strip())
+            return text_chars < min_text_chars
+        finally:
+            doc.close()
+    except Exception:
+        return False
 
 
 def _attach_metadata(docs: Iterable[Document], file_path: Path, parser_name: str) -> None:
@@ -168,58 +194,6 @@ def _discover_pdf_files(data_dir: Path) -> list[Path]:
 
 def _canonical_doc_name(name: str) -> str:
     return "".join(ch for ch in name.lower() if ch.isalnum())
-
-
-def _should_skip_unstructured(file_path: Path) -> bool:
-    """
-    Prevent very slow ingestion on very large PDFs when `unstructured` is configured.
-    This keeps default behavior for small/medium files while avoiding long stalls.
-    """
-    max_size_mb = 12.0
-    max_pages = 120
-
-    try:
-        size_mb = file_path.stat().st_size / (1024 * 1024)
-        if size_mb > max_size_mb:
-            return True
-    except Exception:
-        return False
-
-    try:
-        from pypdf import PdfReader
-
-        reader = PdfReader(str(file_path))
-        return len(reader.pages) > max_pages
-    except Exception:
-        # If page inspection fails, do not block unstructured by default.
-        return False
-
-
-def _is_likely_scanned_pdf(file_path: Path) -> bool:
-    """
-    Fast heuristic: if sampled pages contain nearly no extractable text,
-    treat PDF as scanned/image-based and use OCR directly.
-    """
-    try:
-        import fitz  # pymupdf
-    except Exception:
-        return False
-
-    sample_pages = 8
-    min_text_chars = 50
-
-    try:
-        doc = fitz.open(str(file_path))
-        try:
-            limit = min(doc.page_count, sample_pages)
-            text_chars = 0
-            for page_idx in range(limit):
-                text_chars += len((doc[page_idx].get_text("text") or "").strip())
-            return text_chars < min_text_chars
-        finally:
-            doc.close()
-    except Exception:
-        return False
 
 
 def _load_pdf_unstructured_hi_res(file_path: Path) -> list[Document]:
@@ -273,17 +247,24 @@ def _load_pdf_pymupdf_ocr(file_path: Path) -> list[Document]:
 
     ocr = RapidOCR()
     pdf = fitz.open(str(file_path))
-    ocr_max_pages = max(1, int(os.getenv("INGESTION_OCR_MAX_PAGES", "40")))
+    # 0 or negative means process all pages.
+    ocr_max_pages = int(os.getenv("INGESTION_OCR_MAX_PAGES", "0"))
+    ocr_dpi = max(100, int(os.getenv("INGESTION_OCR_DPI", "120")))
     docs: list[Document] = []
     try:
-        pages_to_read = min(pdf.page_count, ocr_max_pages)
+        pages_to_read = pdf.page_count if ocr_max_pages <= 0 else min(pdf.page_count, ocr_max_pages)
+        if ocr_max_pages > 0 and pdf.page_count > pages_to_read:
+            LOGGER.info(
+                "OCR page cap applied for '%s': processing %d/%d pages (set INGESTION_OCR_MAX_PAGES to change).",
+                file_path.name,
+                pages_to_read,
+                pdf.page_count,
+            )
         for page_idx in range(pages_to_read):
             page = pdf[page_idx]
-            pix = page.get_pixmap(dpi=200)
+            pix = page.get_pixmap(dpi=ocr_dpi)
             png_bytes = pix.tobytes("png")
-            image = Image.open(io.BytesIO(png_bytes)).convert("RGB")
-            image_np = np.array(image)
-            result, _ = ocr(image_np)
+            result, _ = ocr(png_bytes)
             if not result:
                 continue
             ordered = sorted(result, key=lambda item: (item[0][0][1], item[0][0][0]))
@@ -302,6 +283,7 @@ def _load_pdf_pymupdf_ocr(file_path: Path) -> list[Document]:
                         "page": page_idx,
                         "ocr_engine": "rapidocr_onnxruntime",
                         "ocr_page_limit": pages_to_read,
+                        "ocr_dpi": ocr_dpi,
                     },
                 )
             )
